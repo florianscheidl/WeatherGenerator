@@ -127,11 +127,13 @@ class CrossAttentionBlock(nn.Module):
             **kwargs["attention_kwargs"],
         )
         if self.with_adanorm:
-            self.cross_attn_block = AdaLayerNormLayer(dim_q, dim_aux, self.cross_attn, dropout_rate)
+            self.cross_attn_block = AdaLayerNormLayer(
+                dim_q, dim_aux, self._cross_attn_fn, dropout_rate
+            )
         else:
             self.ln_ca = nn.LayerNorm(dim_q, eps=kwargs["attention_kwargs"]["norm_eps"])
             self.cross_attn_block = (
-                lambda x, _, **kwargs: self.cross_attn(self.ln_ca(x), **kwargs) + x
+                lambda x, _, **kwargs: self._cross_attn_fn(self.ln_ca(x), **kwargs) + x
             )
 
         if self.with_mlp:
@@ -168,6 +170,21 @@ class CrossAttentionBlock(nn.Module):
                     nn.init.constant_(module.bias, 0)
 
         self.apply(_basic_init)
+
+    def _cross_attn_fn(
+        self, x, x_kv=None, x_lens=None, x_kv_lens=None, max_q_len=None, max_kv_len=None
+    ):
+        # translates the block-level kwarg name for the query lens (x_lens, which
+        # AdaLayerNormLayer also re-injects under that name) to the x_q_lens parameter of
+        # MultiCrossAttentionHeadVarlen
+        return self.cross_attn(
+            x,
+            x_kv,
+            x_q_lens=x_lens,
+            x_kv_lens=x_kv_lens,
+            max_q_len=max_q_len,
+            max_kv_len=max_kv_len,
+        )
 
     def forward(self, x, x_kv, aux, x_kv_lens=None, x_lens=None, max_x_len=None, max_kv_len=None):
         x = self.cross_attn_block(

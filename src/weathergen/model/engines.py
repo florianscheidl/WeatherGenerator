@@ -29,7 +29,7 @@ from weathergen.model.embeddings import (
     StreamEmbedTransformer,
 )
 from weathergen.model.layers import MLP
-from weathergen.model.utils import ActivationFactory
+from weathergen.model.utils import ActivationFactory, get_ae_local_max_tokens_per_cell
 from weathergen.utils.utils import get_dtype
 
 
@@ -108,12 +108,21 @@ class EmbeddingEngine(torch.nn.Module):
 
         # switch from stream to cell-based ordering and apply per cell positional encoding
 
-        # if the assert is hit, max_number_tokens_local_per_cell in config needs to be increased
-        max_tokens = self.cf.get("ae_local_max_tokens_per_cell", 64)
-        assert batch.tokens_lens.flatten(0, 2).sum(0).max() <= max_tokens, (
-            "max number of tokens per cell for positional encoding exceeded."
-        )
-        " Increase ae_local_max_tokens_per_cell in config."
+        # pe_idxs (get_pe_idxs_vectorized) indexes pe_embed with per (step, sample, cell)
+        # token counts, so those must not exceed the pe_embed table size. Enforced with a
+        # hard check (not an assert) so it also holds under python -O. The host-side max
+        # from the batch is exact and avoids a device sync; fall back to computing it for
+        # batches that were built without set_tokens_lens.
+        max_tokens = get_ae_local_max_tokens_per_cell(self.cf)
+        max_tokens_per_cell = batch.max_tokens_per_cell
+        if max_tokens_per_cell is None:
+            max_tokens_per_cell = int(batch.tokens_lens.sum(2).max())
+        if max_tokens_per_cell > max_tokens:
+            raise ValueError(
+                f"Max number of tokens per cell ({max_tokens_per_cell}) exceeds the positional"
+                f" encoding table size ({max_tokens})."
+                " Increase ae_local_max_tokens_per_cell in config."
+            )
 
         if batch.tokens_lens.shape[2] == 1:
             # trivial with one stream
@@ -212,9 +221,9 @@ class LocalAssimilationEngine(torch.nn.Module):
         super(LocalAssimilationEngine, self).__init__()
         self.cf = cf
         self.ae_local_blocks = torch.nn.ModuleList()
-        # static upper bound on tokens per cell, enforced upstream by the pe_embed size in
-        # EmbeddingEngine; passed to varlen attention to avoid a device sync per block
-        self.max_seqlen = cf.get("ae_local_max_tokens_per_cell", 64)
+        # static upper bound on tokens per cell, enforced upstream in EmbeddingEngine;
+        # fallback for the varlen attention max_seqlen when no per-batch value is passed
+        self.max_seqlen = get_ae_local_max_tokens_per_cell(cf)
 
         for _ in range(self.cf.ae_local_num_blocks):
             self.ae_local_blocks.append(
@@ -241,10 +250,14 @@ class LocalAssimilationEngine(torch.nn.Module):
                 )
             )
 
-    def forward(self, tokens_c, cell_lens_c, use_reentrant):
+    def forward(self, tokens_c, cell_lens_c, use_reentrant, max_seqlen: int | None = None):
+        # max_seqlen: host-side upper bound for the per-cell lens in cell_lens_c (e.g. the
+        # exact per-batch max computed on CPU at data prep); defaults to the config bound
+        if max_seqlen is None:
+            max_seqlen = self.max_seqlen
         for block in self.ae_local_blocks:
             if isinstance(block, MultiSelfAttentionHeadVarlen):
-                tokens_c = block(tokens_c, cell_lens_c, max_x_len=self.max_seqlen)
+                tokens_c = block(tokens_c, cell_lens_c, max_x_len=max_seqlen)
             else:
                 tokens_c = block(tokens_c, cell_lens_c)
         return tokens_c
@@ -262,9 +275,9 @@ class Local2GlobalAssimilationEngine(torch.nn.Module):
         super(Local2GlobalAssimilationEngine, self).__init__()
         self.cf = cf
         self.ae_adapter = torch.nn.ModuleList()
-        # static upper bound on tokens per cell (kv side), enforced upstream by the pe_embed
-        # size in EmbeddingEngine; passed to varlen attention to avoid device syncs
-        self.max_kv_seqlen = cf.get("ae_local_max_tokens_per_cell", 64)
+        # static upper bound on tokens per cell (kv side), enforced upstream in
+        # EmbeddingEngine; fallback for max_seqlen when no per-batch value is passed
+        self.max_kv_seqlen = get_ae_local_max_tokens_per_cell(cf)
 
         self.ae_adapter.append(
             MultiCrossAttentionHeadVarlenSlicedQ(
@@ -314,7 +327,18 @@ class Local2GlobalAssimilationEngine(torch.nn.Module):
                 )
             )
 
-    def forward(self, tokens_c, tokens_global_c, q_cells_lens_c, cell_lens_c):
+    def forward(
+        self,
+        tokens_c,
+        tokens_global_c,
+        q_cells_lens_c,
+        cell_lens_c,
+        max_kv_seqlen: int | None = None,
+    ):
+        # max_kv_seqlen: host-side upper bound for the per-cell lens in cell_lens_c (e.g. the
+        # exact per-batch max computed on CPU at data prep); defaults to the config bound
+        if max_kv_seqlen is None:
+            max_kv_seqlen = self.max_kv_seqlen
         for block in self.ae_adapter:
             if isinstance(block, MultiCrossAttentionHeadVarlenSlicedQ):
                 # q_cells_lens is all-ones (one query token per cell sequence, see
@@ -325,7 +349,7 @@ class Local2GlobalAssimilationEngine(torch.nn.Module):
                     q_cells_lens_c,
                     cell_lens_c,
                     max_q_len=1,
-                    max_kv_len=self.max_kv_seqlen,
+                    max_kv_len=max_kv_seqlen,
                 )
             else:
                 tokens_global_c = block(
@@ -368,10 +392,19 @@ class Local2GlobalSumEngine(torch.nn.Module):
                 )
             )
 
-    def forward(self, tokens_c, tokens_global_c, q_cells_lens_c, cell_lens_c):
+    def forward(
+        self,
+        tokens_c,
+        tokens_global_c,
+        q_cells_lens_c,
+        cell_lens_c,
+        max_kv_seqlen: int | None = None,
+    ):
         # tokens_c:        (total_local_tokens, local_dim)
         # tokens_global_c: (num_unmasked_cells, num_queries, global_dim) — unused
         # cell_lens_c:     (num_unmasked_cells + 1,) with 0 at index 0
+        # max_kv_seqlen:   unused, accepted for signature parity with the cross-attention
+        #                  adapter (no varlen attention here)
         num_cells = cell_lens_c.shape[0] - 1
         cell_counts = cell_lens_c[1:]
 
@@ -411,7 +444,8 @@ class QueryAggregationEngine(torch.nn.Module):
         self.cf = cf
         self.num_healpix_cells = num_healpix_cells
         # per-sample sequence = unmasked cells + class/register tokens; the cell count is
-        # statically bounded, so pass the bound to varlen attention to avoid device syncs
+        # statically bounded, so this is a valid fallback for the varlen attention
+        # max_seqlen when no (tighter) per-batch value is passed
         self.max_seqlen = num_healpix_cells + cf.num_class_tokens + cf.num_register_tokens
 
         self.ae_aggregation_blocks = torch.nn.ModuleList()
@@ -466,11 +500,17 @@ class QueryAggregationEngine(torch.nn.Module):
                 )
             )
 
-    def forward(self, tokens, batch_lens, use_reentrant, coords=None):
+    def forward(
+        self, tokens, batch_lens, use_reentrant, coords=None, max_seqlen: int | None = None
+    ):
+        # max_seqlen: host-side upper bound for the per-sample lens in batch_lens (e.g. the
+        # exact per-batch max computed on CPU at data prep); defaults to the static bound
+        if max_seqlen is None:
+            max_seqlen = self.max_seqlen
         for block in self.ae_aggregation_blocks:
             aux_info = None
             if isinstance(block, MultiSelfAttentionHeadVarlen):
-                tokens = block(tokens, x_lens=batch_lens, coords=coords, max_x_len=self.max_seqlen)
+                tokens = block(tokens, x_lens=batch_lens, coords=coords, max_x_len=max_seqlen)
             else:
                 tokens = block(tokens, coords, aux_info)
         return tokens
