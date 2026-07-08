@@ -81,11 +81,6 @@ class EmbeddingEngine(torch.nn.Module):
     def forward(self, batch, pe_embed):
         num_steps_input = batch.get_num_source_steps()
 
-        num_tokens = torch.sum(batch.tokens_lens, 2).flatten().sum().item()
-        tokens_all = torch.empty(
-            (num_tokens, self.cf.ae_local_dim_embed), dtype=self.dtype, device=batch.get_device()
-        )
-
         # iterate over all streams
         x_embeds = []
         for stream_name in self.streams.keys():
@@ -98,7 +93,7 @@ class EmbeddingEngine(torch.nn.Module):
             if all(s is None for s in sdata):
                 continue
 
-            sdata = torch.cat(sdata).to(tokens_all.dtype)
+            sdata = torch.cat(sdata).to(self.dtype)
             # skip empty stream
             if sdata.numel() == 0:
                 continue
@@ -124,16 +119,22 @@ class EmbeddingEngine(torch.nn.Module):
                 " Increase ae_local_max_tokens_per_cell in config."
             )
 
+        # concatenated embeddings already have exactly the total number of tokens as rows,
+        # so the scatter target can be sized from them directly (avoids the .item() sync a
+        # host-side row count would require)
+        cat_embeds = torch.cat(x_embeds)
+
         if batch.tokens_lens.shape[2] == 1:
             # trivial with one stream
-            tokens_all = torch.cat(x_embeds)
+            tokens_all = cat_embeds
 
         else:
             scatter_idxs = self.get_scatter_idxs_vectorized(batch)
             scatter_idxs = scatter_idxs.unsqueeze(1).repeat((1, self.cf.ae_local_dim_embed))
 
             # actual scatter operation and apply per cell positional encoding
-            tokens_all.scatter_(0, scatter_idxs, torch.cat(x_embeds))
+            tokens_all = torch.empty_like(cat_embeds)
+            tokens_all.scatter_(0, scatter_idxs, cat_embeds)
 
         pe_idxs = self.get_pe_idxs_vectorized(batch)
         tokens_all = tokens_all + pe_embed[pe_idxs]
@@ -146,7 +147,12 @@ class EmbeddingEngine(torch.nn.Module):
         """
 
         tok_counts = batch.tokens_lens.permute([2, 0, 1, 3]).sum(0).flatten()
-        rows = torch.arange(tok_counts.max(), device=tok_counts.device).unsqueeze(0)
+        # host-side upper bound for tok_counts; arange with a device scalar (tok_counts.max())
+        # would force a host-device sync, and the mask below trims any excess rows
+        max_count = batch.max_tokens_per_cell
+        if max_count is None:
+            max_count = tok_counts.max()
+        rows = torch.arange(max_count, device=tok_counts.device).unsqueeze(0)
         rows = rows.expand(tok_counts.shape[0], -1)
         pe_idxs = rows[rows < tok_counts.unsqueeze(1)]
 
@@ -199,7 +205,13 @@ class EmbeddingEngine(torch.nn.Module):
         offset = torch.cat([pad, tok_counts.cumsum(0)])[:-1]
         offset[:, 1:] += tok_counts.sum(0).cumsum(0)[:-1]
 
-        ranges = torch.arange(tok_counts.max(), device=dev).repeat((tok_counts.numel(), 1))
+        # host-side upper bound for the per (stream, step, sample, cell) counts; arange with
+        # a device scalar (tok_counts.max()) would force a host-device sync, and valid_mask
+        # below trims any excess columns
+        max_count = batch.max_tokens_per_cell
+        if max_count is None:
+            max_count = tok_counts.max()
+        ranges = torch.arange(max_count, device=dev).repeat((tok_counts.numel(), 1))
         idxs = (offset.flatten() + ranges.transpose(1, 0)).transpose(1, 0)
         # select idxs[i][:ranges[i]] for each i; vectorized version
         col_indices = torch.arange(idxs.shape[1], device=dev).unsqueeze(0)

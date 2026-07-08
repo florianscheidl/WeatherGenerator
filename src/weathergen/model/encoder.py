@@ -27,6 +27,79 @@ from weathergen.model.parametrised_prob_dist import LatentInterpolator
 from weathergen.model.positional_encoding import positional_encoding_harmonic
 
 
+def interleave_extra_tokens(tokens_extra, tokens_cells, batch_lens):
+    """
+    Prepend each sample's extra (class/register) tokens to its packed cell tokens.
+
+    Equivalent to splitting tokens_cells by batch_lens and concatenating
+    [extra_0, cells_0, extra_1, cells_1, ...], but built via index assignment with
+    host-known sizes so no host-device sync is required (torch.split with a lens
+    tensor syncs once per element).
+
+    tokens_extra: (num_samples, num_extra, dim)
+    tokens_cells: (total_cell_tokens, dim), packed sample-major
+    batch_lens:   (num_samples,) cell-token count per sample, on device
+    """
+    dev = tokens_cells.device
+    num_samples, num_extra = tokens_extra.shape[0], tokens_extra.shape[1]
+    total = tokens_cells.shape[0]
+    out_len = total + num_samples * num_extra
+
+    # target position of each cell token: shifted right by the extra tokens of all
+    # samples up to and including its own
+    sample_idx = torch.repeat_interleave(
+        torch.arange(num_samples, device=dev),
+        batch_lens.to(torch.int64),
+        output_size=total,
+    )
+    cell_pos = torch.arange(total, device=dev) + (sample_idx + 1) * num_extra
+
+    # target positions of the extra tokens: a block of num_extra before each sample's
+    # cell tokens
+    zero = torch.zeros(1, dtype=torch.int64, device=dev)
+    sample_starts = torch.cat([zero, batch_lens.to(torch.int64).cumsum(0)[:-1]])
+    extra_starts = sample_starts + torch.arange(num_samples, device=dev) * num_extra
+    extra_pos = (extra_starts.unsqueeze(1) + torch.arange(num_extra, device=dev)).flatten()
+
+    dtype = torch.result_type(tokens_cells, tokens_extra)
+    out = torch.empty(out_len, tokens_cells.shape[-1], device=dev, dtype=dtype)
+    out[extra_pos] = tokens_extra.reshape(-1, tokens_extra.shape[-1]).to(dtype)
+    out[cell_pos] = tokens_cells.to(dtype)
+    return out
+
+
+def pack_cell_coords(rope_cell_coords, cell_mask_flat, num_extra, out_len):
+    """
+    Build per-token coords matching the interleaved token order produced by
+    interleave_extra_tokens: zeros for extra tokens, per-cell coords for cell tokens.
+
+    Equivalent to a per-sample loop with boolean-mask reads (each of which syncs to
+    size its result), but done via a scatter with a dummy slot for masked cells.
+
+    rope_cell_coords: (num_cells, 2)
+    cell_mask_flat:   (num_samples * num_cells,) bool, sample-major
+    num_extra:        number of extra (class/register) tokens per sample
+    out_len:          total number of interleaved tokens
+    """
+    dev = rope_cell_coords.device
+    num_cells = rope_cell_coords.shape[0]
+    num_samples = cell_mask_flat.shape[0] // num_cells
+
+    # target position per (sample, cell): rank among all unmasked cells (their packed
+    # order) shifted by the extra-token blocks of all samples up to and including its
+    # own; masked cells are routed to a dummy slot past the end
+    rank = cell_mask_flat.to(torch.int64).cumsum(0) - 1
+    sample_of_cell = torch.arange(num_samples, device=dev).repeat_interleave(num_cells)
+    pos_full = rank + (sample_of_cell + 1) * num_extra
+    pos_full = torch.where(
+        cell_mask_flat, pos_full, torch.full_like(pos_full, out_len)
+    )
+
+    coords_buf = torch.zeros(out_len + 1, 2, device=dev, dtype=rope_cell_coords.dtype)
+    coords_buf[pos_full] = rope_cell_coords.repeat(num_samples, 1)
+    return coords_buf[:out_len]
+
+
 class EncoderModule(torch.nn.Module):
     name: "EncoderModule"
 
@@ -241,6 +314,7 @@ class EncoderModule(torch.nn.Module):
         """
 
         zero_pad = torch.zeros(1, device=tokens_global_unmasked.device, dtype=torch.int32)
+        num_extra = self.num_class_tokens + self.num_register_tokens
 
         # permute to use ae_local_num_queries as the batchsize and no_of_tokens
         # as seq len for flash attention
@@ -249,32 +323,24 @@ class EncoderModule(torch.nn.Module):
         cell_lens_unflattened = torch.sum(tokens_lens, 2)
         cell_mask = cell_lens_unflattened.to(torch.bool)
         batch_lens = cell_mask.sum(dim=-1).flatten()
-        expected_len = batch_lens.sum().item()
-        actual_len = tokens_global_unmasked.shape[1]
-        assert expected_len == actual_len, (
-            f"Shape mismatch: expected {expected_len}, got {actual_len}"
-        )
-        tokens_global_unmasked = torch.split(tokens_global_unmasked.squeeze(0), list(batch_lens))
-        tokens_global_unmasked = torch.cat(
-            [
-                t
-                for tup in zip(tokens_global_register_class, tokens_global_unmasked, strict=False)
-                for t in tup
-            ],
-            dim=0,
+
+        # interleave the per-sample class/register tokens with the packed cell tokens via
+        # index assignment; the previous torch.split(..., list(batch_lens)) implementation
+        # synced host-device once per sample (and its shape assert once per batch)
+        tokens_global_unmasked = interleave_extra_tokens(
+            tokens_global_register_class,
+            tokens_global_unmasked.squeeze(0),
+            batch_lens,
         )
 
         # Build packed coords matching the interleaved token order
         if rope_cell_coords is not None:
-            num_extra = self.num_class_tokens + self.num_register_tokens
-            zero_coords = torch.zeros(
-                num_extra, 2, device=rope_cell_coords.device, dtype=rope_cell_coords.dtype
+            packed_coords = pack_cell_coords(
+                rope_cell_coords,
+                cell_mask.flatten(),
+                num_extra,
+                tokens_global_unmasked.shape[0],
             )
-            packed_coords = []
-            for mask_b in cell_mask.flatten(0, 1):
-                packed_coords.append(zero_coords)
-                packed_coords.append(rope_cell_coords[mask_b])
-            packed_coords = torch.cat(packed_coords, dim=0)
         else:
             packed_coords = None
 
