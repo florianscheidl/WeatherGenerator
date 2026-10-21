@@ -15,6 +15,7 @@ import torch
 
 from weathergen.common.config import Config
 from weathergen.datasets.stream_data import StreamData
+from weathergen.utils.device import non_blocking_copy
 
 
 @dataclass
@@ -85,7 +86,7 @@ class Sample:
     ) -> None:
         for key in self.meta_info.keys():
             self.meta_info[key].mask = (
-                self.meta_info[key].mask.to(device, non_blocking=True)
+                self.meta_info[key].mask.to(device, non_blocking=non_blocking_copy(device))
                 if self.meta_info[key].mask is not None
                 else None
             )
@@ -222,7 +223,7 @@ class BatchSamples:
 
         if include_source:
             self.tokens_lens = (
-                self.tokens_lens.to(device, non_blocking=True)
+                self.tokens_lens.to(device, non_blocking=non_blocking_copy(device))
                 if self.tokens_lens is not None
                 else None
             )
@@ -240,7 +241,7 @@ class BatchSamples:
 
     def stack_sample_meta_info(self) -> dict[str, np.typing.NDArray]:
         """
-        Stack the stream-independent meta information (e.g. diffusion noise level, timestamp) 
+        Stack the stream-independent meta information (e.g. diffusion noise level, timestamp)
         of all samples along the sample dim.
         Returns one array of length num_samples per key; empty if there are no samples.
         """
