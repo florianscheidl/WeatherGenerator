@@ -16,6 +16,7 @@ from contextlib import contextmanager
 
 import torch
 
+from weathergen.utils.device import synchronize
 from weathergen.utils.distributed import is_root
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ class ThroughputTracker:
                 self._t0 = time.time()
                 self._warmup_done = True
         else:
-            torch.cuda.synchronize()
+            synchronize(self._device)
             self._total_batches += 1
             self._total_samples += self.batch_size_per_gpu
             self._total_mb += source_mb

@@ -240,6 +240,7 @@ def prepare_losses_for_logging(
     loss_hist: list,
     losses_unweighted_hist: list[dict],
     stddev_unweighted_hist: list[dict],
+    device: torch.device,
 ) -> tuple[list, dict, dict]:
     """
     Aggregates across ranks loss and standard deviation data for logging.
@@ -259,7 +260,7 @@ def prepare_losses_for_logging(
 
     for d in losses_unweighted_hist:
         for key, value in flatten_dict(d).items():
-            value = torch.tensor(value, device="cuda") if type(value) is float else value
+            value = torch.tensor(value, device=device) if type(value) is float else value
             losses_all[key].append(ddp_average(value).item())
 
     for d in stddev_unweighted_hist:
