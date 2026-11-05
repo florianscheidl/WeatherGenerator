@@ -3,10 +3,12 @@ import torch
 
 from weathergen.train.trainer_base import parse_slurm_tasks_per_node
 from weathergen.utils.device import (
+    empty_cache,
     get_device,
     get_device_type,
     non_blocking_copy,
     set_device_type,
+    supports_float64,
     supports_memory_pinning,
     synchronize,
 )
@@ -56,8 +58,14 @@ def test_async_copy_device_types(device, expected):
     assert non_blocking_copy(torch.device(device)) == expected
 
 
-def test_synchronize_cpu_is_noop():
+@pytest.mark.parametrize("device, expected", [("cuda:0", True), ("cpu", True), ("mps", False)])
+def test_supports_float64(device, expected):
+    assert supports_float64(device) == expected
+
+
+def test_synchronize_and_empty_cache_cpu_are_noops():
     synchronize(torch.device("cpu"))
+    empty_cache("cpu")
 
 
 @pytest.mark.parametrize(

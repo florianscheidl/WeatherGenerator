@@ -82,6 +82,19 @@ def non_blocking_copy(device: torch.device | str) -> bool:
     return torch.device(device).type in _ASYNC_COPY_DEVICE_TYPES
 
 
+def supports_float64(device: torch.device | str) -> bool:
+    """Whether `device` has float64 tensors; MPS has none."""
+    return torch.device(device).type != "mps"
+
+
+def empty_cache(device: torch.device | str) -> None:
+    """Release the cached, unused memory of `device`'s allocator; no-op on the CPU."""
+    device = torch.device(device)
+    if device.type != "cpu":
+        # torch.accelerator.empty_cache does not support MPS (torch 2.9.1)
+        getattr(torch, device.type).empty_cache()
+
+
 def synchronize(device: torch.device | str) -> None:
     """Wait for all queued work on `device`; no-op on the CPU."""
     device = torch.device(device)

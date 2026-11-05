@@ -36,7 +36,7 @@ class DiffusionLatentTargetEncoder(TargetAndAuxModuleBase):
         """
         # TODO: This needs fixing, might need to use apply_fct_to_blocks as in init()
 
-        self.encoder.to_empty(device="cuda")
+        self.encoder.to_empty(device=next(self.encoder.parameters()).device)
         for p in self.encoder.parameters():
             p.requires_grad = False
         maybe_sharded_sd = self.encoder.state_dict()

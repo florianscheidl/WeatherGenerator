@@ -1,5 +1,4 @@
 import omegaconf
-import torch
 
 from weathergen.common.config import Config, merge_configs
 from weathergen.model.ema import EMAModel
@@ -8,6 +7,7 @@ from weathergen.train.target_and_aux_diffusion import DiffusionLatentTargetEncod
 from weathergen.train.target_and_aux_module_base import PhysicalTargetAndAux
 from weathergen.train.target_and_aux_ssl_teacher import EMATeacher, FrozenTeacher
 from weathergen.train.teacher_utils import load_encoder_from_checkpoint, prepare_encoder_teacher
+from weathergen.utils.device import empty_cache
 
 
 def get_target_aux_calculator(
@@ -59,7 +59,7 @@ def get_target_aux_calculator(
             if hasattr(model, attr) and getattr(model, attr) is not None:
                 delattr(model, attr)
                 setattr(model, attr, None)
-        torch.cuda.empty_cache()
+        empty_cache(device)
 
         target_aux = DiffusionLatentTargetEncoder(cf, model, is_model_sharded=False)
 
