@@ -78,6 +78,7 @@ class EmbeddingEngine(torch.nn.Module):
                     stream_name=stream_name,
                     with_flash=self.cf.with_flash_attention,
                     attention_dtype=get_dtype(self.cf.attention_dtype),
+                    readout_batched=self.cf.get("embed_readout_batched", False),
                 )
             elif si["embed"]["net"] == "linear":
                 self.embeds[stream_name] = StreamEmbedLinear(
