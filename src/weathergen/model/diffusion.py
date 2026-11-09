@@ -36,6 +36,7 @@ from weathergen.common.config import Config
 from weathergen.datasets.batch import BatchSamples
 from weathergen.datasets.masking import get_noise_level_cfg
 from weathergen.model.engines import ForecastingEngine
+from weathergen.utils.device import supports_float64
 from weathergen.utils.inference_logger import ScalarSeriesJSONLWriter
 
 if TYPE_CHECKING:
@@ -755,9 +756,10 @@ class DiffusionForecastEngine(torch.nn.Module):
             is either a list of per-step tensors (when ``return_diffusion_steps=True``)
             or ``None``.
         """
+        device = next(self.parameters()).device
         # Only the healpix-cell tokens are diffused.
         x = torch.randn(batch_size, self.num_healpix_cells, self.cf.ae_global_dim_embed).to(
-            device="cuda"
+            device=device
         )
         target_cells = (
             self.cur_token[:, self.num_aux_tokens :] if self.cur_token is not None else None
@@ -780,7 +782,9 @@ class DiffusionForecastEngine(torch.nn.Module):
         )
 
         # --- Time step discretization (EDM Eq. 5) with training-aligned bounds ---
-        step_indices = torch.arange(num_steps, dtype=torch.float64, device="cuda")
+        # in float64, on the CPU for devices without float64 (MPS)
+        schedule_device = device if supports_float64(device) else torch.device("cpu")
+        step_indices = torch.arange(num_steps, dtype=torch.float64, device=schedule_device)
         t_steps = (
             sigma_max_eff ** (1 / self.rho)
             + step_indices
@@ -820,8 +824,8 @@ class DiffusionForecastEngine(torch.nn.Module):
                 disable=self.cf.rank > 0,
             )
         ):  # 0, ..., N-1
-            t_cur = torch.tensor([t_cur], device="cuda").float()
-            t_next = torch.tensor([t_next], device="cuda").float()
+            t_cur = torch.tensor([t_cur], device=schedule_device).float().to(device)
+            t_next = torch.tensor([t_next], device=schedule_device).float().to(device)
 
             x_cur = x_next
 
