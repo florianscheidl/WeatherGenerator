@@ -8,9 +8,21 @@ case "$1" in
   sync)
     (
       cd "$SCRIPT_DIR" || exit 1
+      # Read the platform's uv link mode from the private config, see create-links.
+      # It stays empty if there is no private config or if it doesn't set one.
+      private_conf="${WEATHERGEN_PRIVATE_CONF:-$("$PRIVATE_REPO_PATH"/hpc/platform-env.py hpc-config)}"
+      platform_link_mode=$(cat "$private_conf" |
+        UV_CACHE_DIR="$(mktemp -d)" VIRTUAL_ENV="" uvx yq -r '.uv_link_mode // ""')
       # forward all args after "sync" to uv sync
-      WEATHERGEN_PRIVATE_REPO_PATH="$PRIVATE_REPO_PATH" \
-        uv run --no-project python scripts/uv_sync.py "${@:2}"
+      uv run --no-project python scripts/uv_sync.py \
+        --platform-link-mode="$platform_link_mode" "${@:2}"
+    )
+    ;;
+  install-hooks)
+    (
+      # Git hooks that re-run the sync action when the dependencies change.
+      cd "$SCRIPT_DIR" || exit 1
+      uv run --no-project python scripts/git-hooks/sync-venv.py install
     )
     ;;
   sync-safe)

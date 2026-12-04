@@ -1,11 +1,10 @@
 # ruff: noqa: T201
 """Git hooks that keep the venv in sync with the dependency files.
 
-`scripts/actions.sh sync` installs the hooks (`sync-venv.py install`) on HPCs
-with a configured uv link mode. After a pull, rebase or branch switch that
-changed a dependency file, they run `scripts/actions.sh sync`. A later `uv run`
-then finds nothing to sync, so it does not install packages with
-pyproject.toml's symlink mode.
+`scripts/actions.sh install-hooks` installs the hooks (`sync-venv.py install`).
+After a pull, rebase or branch switch that changed a dependency file, they run
+`scripts/actions.sh sync`. A later `uv run` then finds nothing to sync, so it
+does not install packages with pyproject.toml's symlink mode.
 
 Git runs no hook after `git reset`, `git cherry-pick`, `git stash pop` or a
 merge that is committed by hand after a conflict. `uv run` then installs the
@@ -25,7 +24,7 @@ HOOKS = ["post-merge", "post-rewrite", "post-checkout"]
 STUB_MARKER = "weathergen-sync-venv"
 HOOK_STUB = """\
 #!/bin/sh
-# {marker}: installed by scripts/actions.sh sync
+# {marker}: installed by scripts/actions.sh install-hooks
 top=$(git rev-parse --show-toplevel) || exit 0
 python="$top/.venv/bin/python"
 script="$top/scripts/git-hooks/sync-venv.py"
@@ -87,7 +86,7 @@ def dependencies_changed_since(commit: str) -> bool:
 
 
 def sync_venv() -> None:
-    """Run `scripts/actions.sh sync`, which picks the HPC's uv link mode."""
+    """Run `scripts/actions.sh sync`, which picks the platform's uv link mode."""
     print("Dependencies changed: re-syncing the venv (scripts/actions.sh sync)", flush=True)
     sync = subprocess.run(["./scripts/actions.sh", "sync"], cwd=REPO, check=False)
     if sync.returncode != 0:
