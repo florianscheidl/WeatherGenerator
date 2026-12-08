@@ -290,6 +290,16 @@ def _masked_token_counts(
     )
 
 
+def _split_tokens(
+    rows: torch.Tensor, token_lens: np.typing.NDArray[np.int64]
+) -> torch.Tensor | tuple[torch.Tensor, ...]:
+    """Split consecutive rows into tokens: a (tokens, length, channels) view if all tokens have
+    the same length, else a tuple of per-token views."""
+    if (token_lens == token_lens[0]).all():
+        return rows.view(len(token_lens), int(token_lens[0]), rows.shape[-1])
+    return torch.split(rows, token_lens.tolist())
+
+
 def tokenize_apply_mask_source(
     idxs_cells,
     idxs_cells_lens,
@@ -308,6 +318,11 @@ def tokenize_apply_mask_source(
     the cols the channels. Thereby mask_tokens acts on the rows, grouped according to the tokens as
     specified in idxs_cells and mask_channels acts on the columns.
 
+    Returns:
+        tokens_cells: the kept tokens in cell order. If they all have the same length (padded
+            tokens), one tensor of shape (tokens, token length, channels); otherwise a tuple of
+            (token length, channels) tensors. Both can be iterated and indexed per token.
+        tokens_per_cell: kept tokens per cell
     """
 
     def return_empty(rdata, idxs_cells_lens):
@@ -360,8 +375,7 @@ def tokenize_apply_mask_source(
     stream_ids = torch.full([len(datetimes), 1], stream_id, dtype=torch.float32)
     tokens = torch.cat((stream_ids, datetimes, coords_local, geoinfos, data), 1)
 
-    # split up tensor into tokens
-    tokens_cells = torch.split(tokens, idxs_data_lens.tolist())
+    tokens_cells = _split_tokens(tokens, idxs_data_lens)
 
     return tokens_cells, tokens_per_cell
 

@@ -201,8 +201,8 @@ class StreamData:
         ----------
         ss_raw : IOReaderData( dataclass containing coords, geoinfos, data, and datetimes )
         ss_lens : torch.Tensor( number of healpix cells )
-        ss_cells : list( number of healpix cells )
-            [ torch.Tensor( tokens per cell, token size, number of channels) ]
+        ss_cells : torch.Tensor( tokens, token size, number of channels ), or a sequence of
+            torch.Tensor( token size, number of channels ) that is stacked
 
         Returns
         -------
@@ -217,7 +217,9 @@ class StreamData:
 
         self.source_raw[step] = ss_raw
         self.source_tokens_lens[step] = ss_lens
-        self.source_tokens_cells[step] = torch.stack(ss_cells)
+        self.source_tokens_cells[step] = (
+            ss_cells if isinstance(ss_cells, torch.Tensor) else torch.stack(ss_cells)
+        )
 
         idx = torch.isnan(self.source_tokens_cells[step])
         self.source_tokens_cells[step][idx] = self.mask_value
