@@ -7,6 +7,8 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
+import logging
+import os
 from functools import partial
 
 import torch
@@ -23,6 +25,59 @@ Attention blocks used by WeatherGenerator.
 Some blocks optionally apply 2D RoPE. When enabled, the caller must provide per-token 2D
 coordinates aligned with the token order (lat, lon in radians).
 """
+
+
+_logger = logging.getLogger(__name__)
+
+DENSE_ATTENTION_BACKENDS = ("flash", "transformer_engine")
+
+_TE_FUSED_ATTENTION_ENV = {
+    "NVTE_FLASH_ATTN": "0",
+    "NVTE_FUSED_ATTN": "1",
+    "NVTE_UNFUSED_ATTN": "0",
+    "NVTE_FUSED_ATTN_USE_FAv2_BWD": "0",
+}
+
+
+def dense_attention_backend(cf, key: str) -> str:
+    """Return the dense attention backend chosen by the config switch `key`.
+
+    The switches are `fe_dense_attention_backend` (forecasting engine) and
+    `ae_global_dense_attention_backend` (global assimilation engine). A missing switch means
+    `flash`, the flash-attn 2 kernel; `transformer_engine` uses Transformer Engine's
+    `DotProductAttention`.
+    """
+    backend = cf.get(key, "flash")
+    if backend not in DENSE_ATTENTION_BACKENDS:
+        raise ValueError(f"Unknown dense attention backend for {key}: {backend!r}")
+    return backend
+
+
+def _te_dot_product_attention(num_heads: int, dim_head: int, dropout_rate: float):
+    """Build Transformer Engine attention that runs cuDNN fused attention.
+
+    Transformer Engine picks its kernel from the `NVTE_*` environment variables and would
+    prefer flash-attn 2, the kernel of the `flash` backend, when it is installed. The
+    variables in `_TE_FUSED_ATTENTION_ENV` allow only cuDNN fused attention, in the forward
+    and the backward pass. They are set here unless the environment already sets them, so
+    every run with a `transformer_engine` backend gets them without launcher options; the
+    values in effect are logged.
+    """
+    for name, value in _TE_FUSED_ATTENTION_ENV.items():
+        os.environ.setdefault(name, value)
+    _logger.info(
+        "Transformer Engine attention with %s",
+        ", ".join(f"{name}={os.environ[name]}" for name in _TE_FUSED_ATTENTION_ENV),
+    )
+    from transformer_engine.pytorch import DotProductAttention
+
+    return DotProductAttention(
+        num_attention_heads=num_heads,
+        kv_channels=dim_head,
+        attention_dropout=dropout_rate,
+        qkv_format="bshd",
+        attn_mask_type="no_mask",
+    )
 
 
 def _apply_xsa(attn_out: torch.Tensor, self_values: torch.Tensor) -> torch.Tensor:
@@ -709,15 +764,9 @@ class MultiSelfAttentionHead(torch.nn.Module):
         self.te_attention = None
         if attention_backend == "transformer_engine":
             if softcap != 0.0:
-                raise ValueError("Transformer Engine forecast attention requires softcap=0.")
-            from transformer_engine.pytorch import DotProductAttention
-
-            self.te_attention = DotProductAttention(
-                num_attention_heads=num_heads,
-                kv_channels=self.dim_head_proj,
-                attention_dropout=dropout_rate,
-                qkv_format="bshd",
-                attn_mask_type="no_mask",
+                raise ValueError("Transformer Engine attention requires softcap=0.")
+            self.te_attention = _te_dot_product_attention(
+                num_heads, self.dim_head_proj, dropout_rate
             )
         if with_flash:
             self.att = torch.nn.functional.scaled_dot_product_attention
