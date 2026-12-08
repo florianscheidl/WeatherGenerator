@@ -37,6 +37,7 @@ def stub_transformer_engine(monkeypatch):
     for name in [*attention._TE_FUSED_ATTENTION_ENV, *attention._TE_TOOLKIT_LIBRARY_HOMES]:
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+    attention._prepare_te_environment.cache_clear()
 
 
 def test_missing_switch_means_flash():

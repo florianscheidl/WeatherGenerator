@@ -7,6 +7,7 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
+import functools
 import logging
 import os
 import sysconfig
@@ -74,6 +75,19 @@ def _point_te_to_pip_cuda_libraries() -> None:
             os.environ.setdefault(name, str(nvidia / package))
 
 
+@functools.cache
+def _prepare_te_environment() -> None:
+    """Set Transformer Engine's environment once per process and log the values in effect."""
+    for name, value in _TE_FUSED_ATTENTION_ENV.items():
+        os.environ.setdefault(name, value)
+    _point_te_to_pip_cuda_libraries()
+    shown = [*_TE_FUSED_ATTENTION_ENV, *_TE_TOOLKIT_LIBRARY_HOMES]
+    _logger.info(
+        "Transformer Engine attention with %s",
+        ", ".join(f"{name}={os.environ.get(name)}" for name in shown),
+    )
+
+
 def _te_dot_product_attention(num_heads: int, dim_head: int, dropout_rate: float):
     """Build Transformer Engine attention that runs cuDNN fused attention.
 
@@ -84,14 +98,7 @@ def _te_dot_product_attention(num_heads: int, dim_head: int, dropout_rate: float
     every run with a `transformer_engine` backend gets them without launcher options; the
     values in effect are logged.
     """
-    for name, value in _TE_FUSED_ATTENTION_ENV.items():
-        os.environ.setdefault(name, value)
-    _point_te_to_pip_cuda_libraries()
-    shown = [*_TE_FUSED_ATTENTION_ENV, *_TE_TOOLKIT_LIBRARY_HOMES]
-    _logger.info(
-        "Transformer Engine attention with %s",
-        ", ".join(f"{name}={os.environ.get(name)}" for name in shown),
-    )
+    _prepare_te_environment()
     from transformer_engine.pytorch import DotProductAttention
 
     return DotProductAttention(
