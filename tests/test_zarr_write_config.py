@@ -63,3 +63,21 @@ def test_async_concurrency_is_set_only_while_writing():
     assert zarr.config.get("async.concurrency") == before
     with ZarrWriteConfig().zarr_options():
         assert zarr.config.get("async.concurrency") == before
+
+
+@pytest.mark.parametrize("sharding", [True, False])
+@pytest.mark.parametrize("compression", [True, False])
+def test_compression_switch(tmp_path, sharding, compression):
+    """compression: False writes the same values without a compressor."""
+    layout = ZarrWriteConfig(
+        sharding=sharding, chunk_nsamples=100, shard_nsamples=300, compression=compression
+    )
+    values = np.random.default_rng(0).standard_normal((1000, 8)).astype(np.float32)
+    with ZarrIO(tmp_path / "out.zarr", read_only=False, write_config=layout) as zio:
+        assert zio.data_root is not None
+        group = zio.data_root.create_group("item")
+        zio._create_dataset(group, "data", values)
+        array = group["data"]
+
+        assert (len(array.compressors) > 0) == compression
+        np.testing.assert_array_equal(array[:], values)

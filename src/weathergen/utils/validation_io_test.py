@@ -85,3 +85,34 @@ def test_without_the_option_an_output_without_physical_predictions_is_not_writte
     )
 
     assert staged is None
+
+
+def test_latents_written_in_the_background_as_one_uncompressed_chunk(tmp_path):
+    """The latent layout of the inference benchmark: async_write, one chunk, no compression."""
+    cf, val_cfg, batch, model_output, tokens = _latent_only_inputs(skip_unwritten_decoders=True)
+    store_path = tmp_path / "out.zip"
+
+    staged = vio.stage_output(
+        cf,
+        val_cfg,
+        1,
+        0,
+        0,
+        lambda sname, x: x,
+        batch,
+        model_output,
+        {"physical": None},
+        store_path=store_path,
+    )
+    staged.write_config = ZarrWriteConfig(
+        sharding=False, chunk_nsamples=12, shard_nsamples=12, scale_factor=1, compression=False
+    )
+    writer = vio.AsyncOutputWriter(torch.device("cpu"))
+    writer.submit(staged)
+    writer.close()
+
+    store = zarr.storage.ZipStore(store_path, mode="r")
+    array = zarr.open_group(store, mode="r")["0/latent/5/tokens/data"]
+    np.testing.assert_array_equal(array[:], tokens[0].numpy())
+    assert array.chunks == tokens[0].shape and array.shards is None
+    assert array.compressors == ()

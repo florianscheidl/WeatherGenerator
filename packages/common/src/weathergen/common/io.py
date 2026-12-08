@@ -59,6 +59,8 @@ class ZarrWriteConfig:
         scale_factor: chunks of the other dimensions are their size // scale_factor; shards
             are scale_factor + 1 chunks.
         async_concurrency: zarr's `async.concurrency` while writing; zarr's default if None.
+        compression: compress the chunks with zarr's default codec (zstd); False writes
+            them uncompressed, which is faster for data that hardly compresses (latents).
     """
 
     sharding: bool = True
@@ -66,6 +68,7 @@ class ZarrWriteConfig:
     shard_nsamples: int = 40320
     scale_factor: int = 4
     async_concurrency: int | None = None
+    compression: bool = True
 
     def __post_init__(self):
         assert self.chunk_nsamples > 0 and self.scale_factor > 0
@@ -545,13 +548,16 @@ class ZarrIO:
             f"writing array: {name} with shape: {array.shape},chunks: {chunks}"
             + f"into group: {group}."
         )
+        compressors = "auto" if layout.compression else None
         start_time = timeit.default_timer()
         if layout.sharding and chunks != "auto":
             shards = _get_shards(layout.shard_nsamples, chunks, layout.scale_factor)
-            group.create_array(name, data=array, chunks=chunks, shards=shards)
+            group.create_array(
+                name, data=array, chunks=chunks, shards=shards, compressors=compressors
+            )
             _logger.debug(f"sharding enabled with shards: {shards} and chunks: {chunks}")
         else:
-            group.create_array(name, data=array, chunks=chunks)
+            group.create_array(name, data=array, chunks=chunks, compressors=compressors)
             _logger.debug(f"sharding disabled, writing with chunks: {chunks}")
         elapsed = timeit.default_timer() - start_time
         _logger.debug(f"writing array: {name} took {elapsed:.2f}")
