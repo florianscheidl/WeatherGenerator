@@ -6,7 +6,6 @@ import torch
 from astropy_healpix.healpy import ang2pix
 from torch import Tensor
 
-from weathergen.common.io import IOReaderData
 from weathergen.datasets.utils import (
     r3tos2,
     s2tor3,
@@ -249,12 +248,9 @@ def tokenize_spacetime(
     for _, t in enumerate(t_unique):
         # data for current time step
         mask = t == rdata.datetimes
-        # datapoints without values have no data rows
-        data_cur = rdata.data[mask] if len(rdata.data) > 0 else rdata.data
-        rdata_cur = IOReaderData(
-            rdata.coords[mask], rdata.geoinfos[mask], data_cur, rdata.datetimes[mask]
+        idxs_cur, idxs_cur_lens = hpy_splits(
+            rdata.coords[mask], hl, token_size, pad_tokens, offset_step
         )
-        idxs_cur, idxs_cur_lens = tokenize_space(rdata_cur, token_size, hl, pad_tokens, offset_step)
 
         # collect data for all time steps
         idxs_cells = [t + tc for t, tc in zip(idxs_cells, idxs_cur, strict=True)]
