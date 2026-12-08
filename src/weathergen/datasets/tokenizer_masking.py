@@ -18,6 +18,7 @@ from weathergen.datasets.tokenizer import Tokenizer
 from weathergen.datasets.tokenizer_utils import (
     encode_times_source,
     encode_times_target,
+    num_tokens_per_cell,
     tokenize_apply_mask_source,
     tokenize_apply_mask_target,
     tokenize_space,
@@ -102,32 +103,16 @@ class TokenizerMasking(Tokenizer):
         return self.masker.build_samples_for_stream(training_mode, num_cells, stream_info)
 
     def cell_to_token_mask(self, idxs_cells, idxs_cells_lens, mask):
-        """ """
+        """Expand a per-cell keep mask to a per-token mask (in cell order).
 
+        Returns ``(mask_tokens, mask_channels)``; both are None if there are no tokens.
+        """
         mask_tokens, mask_channels = None, None
-        num_tokens = torch.tensor([len(t) for t in idxs_cells_lens]).sum().item()
-
-        # If there are no tokens, return empty lists.
-        if num_tokens == 0:
+        counts = num_tokens_per_cell(idxs_cells_lens)
+        if counts.sum() == 0:
             return (mask_tokens, mask_channels)
 
-        # TODO, TODO, TODO: use np.repeat
-        # https://stackoverflow.com/questions/26038778/repeat-each-values-of-an-array-different-times
-        # build token level mask: for each cell replicate the keep flag across its tokens
-        token_level_flags: list[np.typing.NDArray] = []
-        for km, lens_cell in zip(mask, idxs_cells_lens, strict=True):
-            num_tokens_cell = len(lens_cell)
-            if num_tokens_cell == 0:
-                continue
-            token_level_flags.append(
-                np.ones(num_tokens_cell, dtype=bool)
-                if km
-                else np.zeros(num_tokens_cell, dtype=bool)
-            )
-        if token_level_flags:
-            mask_tokens = np.concatenate(token_level_flags)
-        else:
-            mask_tokens = np.array([], dtype=bool)
+        mask_tokens = np.repeat(np.asarray(mask, dtype=bool), counts)
 
         return (mask_tokens, mask_channels)
 
@@ -148,7 +133,7 @@ class TokenizerMasking(Tokenizer):
         # input (Identity embed, no params), so they are intentionally left fully masked.
         # cell_mask may be a numpy array or a torch tensor depending on the masking strategy.
         if not is_stream_diagnostic(stream_info, self.masker.stage):
-            populated = np.array([len(lens_cell) > 0 for lens_cell in idxs_cells_lens], dtype=bool)
+            populated = num_tokens_per_cell(idxs_cells_lens) > 0
             kept = np.asarray(cell_mask, dtype=bool)
             if populated.any() and not (kept & populated).any():
                 cell_mask = cell_mask.clone() if torch.is_tensor(cell_mask) else cell_mask.copy()

@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import pandas as pd
 import torch
@@ -208,6 +210,11 @@ def hpy_splits(
     return idxs_ord, idxs_ord_lens
 
 
+def num_tokens_per_cell(idxs_cells_lens: list[list[int]]) -> np.typing.NDArray[np.int64]:
+    """Number of tokens in each cell of the per-cell token lists of ``hpy_splits``."""
+    return np.fromiter(map(len, idxs_cells_lens), dtype=np.int64, count=len(idxs_cells_lens))
+
+
 def tokenize_space(
     rdata,
     token_size,
@@ -257,6 +264,36 @@ def tokenize_spacetime(
     return idxs_cells, idxs_cells_lens
 
 
+def _masked_token_counts(
+    idxs_cells_lens: list[list[int]], mask_tokens: np.typing.NDArray[np.bool_]
+) -> tuple[torch.Tensor, torch.Tensor, np.typing.NDArray[np.int64]]:
+    """Count the tokens and points that ``mask_tokens`` keeps.
+
+    Args:
+        idxs_cells_lens: per cell, the length of each of its tokens (as from ``hpy_splits``)
+        mask_tokens: keep flag of every token, in cell order
+
+    Returns:
+        tokens_per_cell: kept tokens per cell (int64)
+        masked_points_per_cell: kept points per cell, including padding (int32)
+        kept_token_lens: length of every kept token, in cell order
+    """
+    counts = num_tokens_per_cell(idxs_cells_lens)
+    token_lens = np.fromiter(
+        itertools.chain.from_iterable(idxs_cells_lens), dtype=np.int64, count=int(counts.sum())
+    )
+    mask_tokens = np.asarray(mask_tokens, dtype=bool)
+    kept_cells = np.repeat(np.arange(len(counts)), counts)[mask_tokens]
+    kept_token_lens = token_lens[mask_tokens]
+    tokens_per_cell = np.bincount(kept_cells, minlength=len(counts))
+    masked_points_per_cell = np.bincount(kept_cells, weights=kept_token_lens, minlength=len(counts))
+    return (
+        torch.from_numpy(tokens_per_cell),
+        torch.from_numpy(masked_points_per_cell.astype(np.int32)),
+        kept_token_lens,
+    )
+
+
 def tokenize_apply_mask_source(
     idxs_cells,
     idxs_cells_lens,
@@ -284,7 +321,6 @@ def tokenize_apply_mask_source(
 
     # convert to token level, forgetting about cells
     idxs_tokens = [i for t in idxs_cells for i in t]
-    idxs_lens = [i for t in idxs_cells_lens for i in t]
 
     # apply spatial masking on a per token level
     if mask_tokens is None:
@@ -297,8 +333,9 @@ def tokenize_apply_mask_source(
         return return_empty(rdata, idxs_cells_lens)
 
     idxs_data = torch.cat(idxs_data)
-    # filter list of token lens using mask and obtain flat list for splitting
-    idxs_data_lens = torch.tensor([t for t, m in zip(idxs_lens, mask_tokens, strict=True) if m])
+    tokens_per_cell, masked_points_per_cell, idxs_data_lens = _masked_token_counts(
+        idxs_cells_lens, mask_tokens
+    )
 
     # pad with zero at the begining of the conceptual 2D data tensor:
     # idxs_cells -> idxs_tokens -> idxs_data has been prepared so
@@ -321,15 +358,6 @@ def tokenize_apply_mask_source(
         # data = data_padded[ : channel_mask]
 
     # local coords
-    num_tokens_per_cell = [len(idxs) for idxs in idxs_cells_lens]
-    mask_tokens_per_cell = torch.split(torch.from_numpy(mask_tokens), num_tokens_per_cell)
-    tokens_per_cell = torch.tensor([t.sum() for t in mask_tokens_per_cell])
-    masked_points_per_cell = torch.tensor(
-        [
-            torch.tensor([len(t) for t, m in zip(tt, mm, strict=False) if m]).sum()
-            for tt, mm in zip(idxs_cells, mask_tokens_per_cell, strict=False)
-        ]
-    ).to(dtype=torch.int32)
     coords_local = get_source_coords_local(coords, hpy_verts_rots, masked_points_per_cell)
 
     # create tensor that contains all data
@@ -337,9 +365,7 @@ def tokenize_apply_mask_source(
     tokens = torch.cat((stream_ids, datetimes, coords_local, geoinfos, data), 1)
 
     # split up tensor into tokens
-    # TODO: idxs_data_lens is currently only defined when mask_tokens is not None
-    idxs_data_lens = idxs_data_lens.tolist()
-    tokens_cells = torch.split(tokens, idxs_data_lens)
+    tokens_cells = torch.split(tokens, idxs_data_lens.tolist())
 
     return tokens_cells, tokens_per_cell
 
