@@ -228,3 +228,7 @@ output
 models
 results
 reports
+
+# Outputs and datasets of the public setup, see private_config.yaml and INSTALL.md
+shared_working_dir/
+datasets/*.zarr
