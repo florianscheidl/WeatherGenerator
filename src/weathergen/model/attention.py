@@ -9,7 +9,9 @@
 
 import logging
 import os
+import sysconfig
 from functools import partial
+from pathlib import Path
 
 import torch
 from flash_attn import flash_attn_func, flash_attn_varlen_func
@@ -53,6 +55,25 @@ def dense_attention_backend(cf, key: str) -> str:
     return backend
 
 
+_TE_TOOLKIT_LIBRARY_HOMES = {"NVRTC_HOME": "cuda_nvrtc", "CURAND_HOME": "curand"}
+
+
+def _point_te_to_pip_cuda_libraries() -> None:
+    """Let Transformer Engine 2.12 find the CUDA libraries of the pip packages.
+
+    Without a CUDA toolkit (no CUDA module, no `CUDA_HOME`), TE looks up `libcudart` in the
+    `nvidia/cuda_cudart` folder of the CUDA 13 packages; the CUDA 12 package that torch
+    2.9.1+cu126 installs uses `nvidia/cuda_runtime`, and the import fails. TE skips that
+    lookup when it finds `libnvrtc` and `libcurand` as part of a toolkit, through
+    `NVRTC_HOME` and `CURAND_HOME`. These are set to the pip packages of the environment,
+    unless the environment already sets them; TE loads the same libraries as torch then.
+    """
+    nvidia = Path(sysconfig.get_path("purelib")) / "nvidia"
+    for name, package in _TE_TOOLKIT_LIBRARY_HOMES.items():
+        if (nvidia / package).is_dir():
+            os.environ.setdefault(name, str(nvidia / package))
+
+
 def _te_dot_product_attention(num_heads: int, dim_head: int, dropout_rate: float):
     """Build Transformer Engine attention that runs cuDNN fused attention.
 
@@ -65,9 +86,11 @@ def _te_dot_product_attention(num_heads: int, dim_head: int, dropout_rate: float
     """
     for name, value in _TE_FUSED_ATTENTION_ENV.items():
         os.environ.setdefault(name, value)
+    _point_te_to_pip_cuda_libraries()
+    shown = [*_TE_FUSED_ATTENTION_ENV, *_TE_TOOLKIT_LIBRARY_HOMES]
     _logger.info(
         "Transformer Engine attention with %s",
-        ", ".join(f"{name}={os.environ[name]}" for name in _TE_FUSED_ATTENTION_ENV),
+        ", ".join(f"{name}={os.environ.get(name)}" for name in shown),
     )
     from transformer_engine.pytorch import DotProductAttention
 

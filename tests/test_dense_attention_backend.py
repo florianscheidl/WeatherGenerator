@@ -34,7 +34,7 @@ def stub_transformer_engine(monkeypatch):
     package.pytorch = pytorch_module
     monkeypatch.setitem(sys.modules, "transformer_engine", package)
     monkeypatch.setitem(sys.modules, "transformer_engine.pytorch", pytorch_module)
-    for name in attention._TE_FUSED_ATTENTION_ENV:
+    for name in [*attention._TE_FUSED_ATTENTION_ENV, *attention._TE_TOOLKIT_LIBRARY_HOMES]:
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
 
@@ -82,3 +82,14 @@ def test_transformer_engine_rejects_softcap(stub_transformer_engine):
 
 def test_flash_head_has_no_transformer_engine_module():
     assert MultiSelfAttentionHead(64, num_heads=4).te_attention is None
+
+
+def test_transformer_engine_finds_the_pip_cuda_libraries(
+    stub_transformer_engine, monkeypatch, tmp_path
+):
+    (tmp_path / "nvidia" / "cuda_nvrtc").mkdir(parents=True)
+    (tmp_path / "nvidia" / "curand").mkdir()
+    monkeypatch.setattr(attention.sysconfig, "get_path", lambda name: str(tmp_path))
+    MultiSelfAttentionHead(64, num_heads=4, attention_backend="transformer_engine")
+    assert os.environ["NVRTC_HOME"] == str(tmp_path / "nvidia" / "cuda_nvrtc")
+    assert os.environ["CURAND_HOME"] == str(tmp_path / "nvidia" / "curand")
