@@ -647,6 +647,7 @@ class MultiSelfAttentionHead(torch.nn.Module):
         # the diffusion model, and will control whether ada_ln_aux is applied to the input
         # or output of the attention layer
         dit_is_cond=False,
+        attention_backend="flash",
     ):
         super(MultiSelfAttentionHead, self).__init__()
 
@@ -705,6 +706,19 @@ class MultiSelfAttentionHead(torch.nn.Module):
         self.lnorm_k = lnorm(self.dim_head_proj, eps=norm_eps)
 
         self.dtype = attention_dtype
+        self.te_attention = None
+        if attention_backend == "transformer_engine":
+            if softcap != 0.0:
+                raise ValueError("Transformer Engine forecast attention requires softcap=0.")
+            from transformer_engine.pytorch import DotProductAttention
+
+            self.te_attention = DotProductAttention(
+                num_attention_heads=num_heads,
+                kv_channels=self.dim_head_proj,
+                attention_dropout=dropout_rate,
+                qkv_format="bshd",
+                attn_mask_type="no_mask",
+            )
         if with_flash:
             self.att = torch.nn.functional.scaled_dot_product_attention
         else:
@@ -739,11 +753,11 @@ class MultiSelfAttentionHead(torch.nn.Module):
                 raise ValueError("coords must be provided when with_2d_rope=True")
             qs, ks = rotary_pos_emb_2d(qs, ks, coords, unsqueeze_dim=2)
 
-        # set dropout rate according to training/eval mode as required by flash_attn
-        dropout_rate = self.dropout_rate if self.training else 0.0
-
-        # ordering of tensors (seq, heads, embed) (which differs from torch's flash attention implt)
-        outs = flash_attn_func(qs, ks, vs, softcap=self.softcap, dropout_p=dropout_rate)
+        if self.te_attention is None:
+            dropout_rate = self.dropout_rate if self.training else 0.0
+            outs = flash_attn_func(qs, ks, vs, softcap=self.softcap, dropout_p=dropout_rate)
+        else:
+            outs = self.te_attention(qs, ks, vs).reshape_as(vs)
 
         if self.use_xsa:
             outs = _apply_xsa(outs, vs)

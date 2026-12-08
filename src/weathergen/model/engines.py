@@ -709,6 +709,9 @@ class ForecastingEngine(torch.nn.Module):
         _inner_dim = 2 * _diffusion_latent_dim if _concat_hd else _diffusion_latent_dim
 
         global_rate = int(1 / self.cf.forecast_att_dense_rate)
+        attention_backend = self.cf.get("fe_dense_attention_backend", "flash")
+        if attention_backend not in {"flash", "transformer_engine"}:
+            raise ValueError(f"Unknown dense forecast attention backend: {attention_backend!r}")
         if mode_cfg.get("forecast", {}).get("policy") is not None:
             for i in range(self.cf.fe_num_blocks):
                 # Alternate between global and local attention
@@ -720,6 +723,7 @@ class ForecastingEngine(torch.nn.Module):
                             dropout_rate=self.cf.fe_dropout_rate,
                             with_qk_lnorm=self.cf.fe_with_qk_lnorm,
                             with_flash=self.cf.with_flash_attention,
+                            attention_backend=attention_backend,
                             use_xsa=self.cf.get("use_xsa", False),
                             norm_type=self.cf.norm_type,
                             qk_norm_type=self.cf.get("qk_norm_type", self.cf.norm_type),
