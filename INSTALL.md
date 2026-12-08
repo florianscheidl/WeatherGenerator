@@ -16,17 +16,11 @@
 
 ## Transformer Engine on JUPITER
 
-After syncing the GPU environment with `uv sync --all-packages --extra gpu`,
-run this from the checkout on JUPITER:
+On JUPITER (aarch64), the `gpu` extra installs Transformer Engine 2.12.0. Its PyTorch extension
+comes from a wheel built on JUPITER against the pinned torch 2.9.1+cu126, for sm_90:
+`/e/project1/weatherai/wheels/transformer_engine_torch-2.12.0-cp312-cp312-linux_aarch64.whl`,
+with a `BUILD-INFO.txt` next to it that records how. `uv lock` therefore works only where that
+file exists.
 
-```bash
-./scripts/install_transformer_engine_jupiter.sh
-```
-
-The installer uses Python 3.12, PyTorch 2.9.1+cu126 and the JUPITER CUDA 12
-module from `Stages/2025`. To install into a Slurm scratch environment, pass
-its `bin/python` as the first argument. Set `UV_PATH` if your launcher uses
-a specific `uv` executable.
-
-Run the installer after the final `uv sync` for that environment. Load
-`Stages/2025` and `CUDA/12` in the job before importing Transformer Engine.
+`scripts/install_transformer_engine_jupiter.sh` installs Transformer Engine into an existing
+environment instead, by building the extension there.

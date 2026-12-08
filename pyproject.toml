@@ -91,6 +91,9 @@ gpu = [
   "torch==2.9.1; sys_platform == 'linux'",
   # flash-attn also has a torch dependency.
   "flash-attn",
+  # Transformer Engine for the transformer_engine attention backends; JUPITER (aarch64) only.
+  "transformer-engine[pytorch]==2.12.0; sys_platform == 'linux' and platform_machine == 'aarch64'",
+  "transformer-engine-torch==2.12.0; sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
 
@@ -249,6 +252,12 @@ flash-attn = [
   { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.9cxx11abiTRUE-cp312-cp312-linux_aarch64.whl", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
   { url = "https://github.com/cathalobrien/get-flash-attn/releases/download/v0.1-alpha/flash_attn-2.8.3+cu12torch2.9cxx11abiFALSE-cp312-cp312-linux_x86_64.whl", marker = "sys_platform == 'linux'  and platform_machine == 'x86_64'" },
   # There is no official support for flash-attn on macos
+]
+
+# PyPI has only the source package of the PyTorch extension. The wheel was built on JUPITER
+# against the torch wheel above, for sm_90; how: the BUILD-INFO.txt next to it.
+transformer-engine-torch = [
+  { path = "/e/project1/weatherai/wheels/transformer_engine_torch-2.12.0-cp312-cp312-linux_aarch64.whl", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
 ]
 
 torch = [
