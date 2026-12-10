@@ -16,13 +16,15 @@ import yaml
 import zarr
 
 REPO_ROOT = Path(__file__).parents[2]
-BASE_CONFIG = REPO_ROOT / "config" / "era5_local.yml"
+# the local setup, an overlay on config/default_config.yml
+LOCAL_CONFIG = REPO_ROOT / "config" / "config_era5_test.yml"
 
 # tiny model on a coarse HEALPix grid, fp32 on the CPU
 SMOKE_CONFIG = {
     "device": "cpu",
     "with_mixed_precision": False,
     "attention_dtype": "fp32",
+    "embed_orientation": "channels",
     "healpix_level": 2,
     "ae_local_dim_embed": 32,
     "ae_local_num_heads": 2,
@@ -41,6 +43,13 @@ SMOKE_CONFIG = {
         "samples_per_mini_epoch": 2,
         "start_date": "2020-01-01T00:00",
         "end_date": "2020-01-07T00:00",
+        # two steps: the scheduler needs a warmup (the constant decay phase has no scheduler),
+        # and a cosine warmup of one step divides by zero
+        "learning_rate_scheduling": {
+            "num_steps_warmup": 1,
+            "num_steps_cooldown": 0,
+            "policy_warmup": "linear",
+        },
     },
     "validation_config": {
         "samples_per_mini_epoch": 1,
@@ -61,11 +70,8 @@ STREAM_CONFIG = {
         "filenames": ["synthetic.zarr"],
         "source": ["t_850", "z_850"],
         "target": ["t_850"],
-        "masking_rate": 0.6,
-        "masking_rate_none": 0.05,
         "token_size": 32,
         "tokenize_spacetime": True,
-        "max_num_targets": -1,
         "embed": {
             "net": "transformer",
             "num_tokens": 1,
@@ -140,6 +146,9 @@ def test_train_and_inference_on_cpu(tmp_path):
     data_dir, streams_dir, work_dir = (tmp_path / d for d in ("data", "streams", "work"))
     for d in (data_dir, streams_dir, work_dir):
         d.mkdir()
+    # LOCAL_CONFIG names its streams_directory relative to the repository root, and each
+    # --config file loads its streams before the smoke config replaces them
+    (tmp_path / "config").symlink_to(REPO_ROOT / "config")
     write_synthetic_anemoi_dataset(data_dir / "synthetic.zarr")
     (streams_dir / "era5.yml").write_text(yaml.safe_dump(STREAM_CONFIG))
     private_config = tmp_path / "private_config.yml"
@@ -154,7 +163,7 @@ def test_train_and_inference_on_cpu(tmp_path):
     run_id = "smoketrn"
     output = _run(
         "train",
-        ["--base-config", str(BASE_CONFIG), "--config", str(smoke_config), "--run-id", run_id],
+        ["--config", str(LOCAL_CONFIG), str(smoke_config), "--run-id", run_id],
         private_config,
         tmp_path,
     )
