@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from weathergen.common.io import IOReaderData
-from weathergen.train.utils import TRAIN, Stage
+from weathergen.train.utils import TRAIN, VAL, Stage
 from weathergen.utils.device import non_blocking_copy
 
 
@@ -370,7 +370,7 @@ class StreamData:
 
         # cat over forecast steps
         is_empty = torch.cat(self.target_coords_lens).sum() == 0
-        if self.stage == TRAIN:
+        if self.stage in (TRAIN, VAL):
             is_empty = is_empty and torch.cat(self.target_tokens).sum() == 0
         return is_empty
 
