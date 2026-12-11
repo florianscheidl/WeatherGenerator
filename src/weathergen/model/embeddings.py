@@ -16,6 +16,7 @@ from weathergen.model.layers import MLP
 # from weathergen.model.mlp import MLP
 from weathergen.model.norms import RMSNorm
 from weathergen.model.positional_encoding import positional_encoding_harmonic
+from weathergen.model.utils import get_block_unembed_dim
 
 
 class StreamEmbedTransformer(torch.nn.Module):
@@ -90,7 +91,7 @@ class StreamEmbedTransformer(torch.nn.Module):
             )
 
         elif self.unembed_mode == "block":
-            dim_out = (self.num_tokens * self.dim_out) // num_channels
+            dim_out = get_block_unembed_dim(self.num_tokens, self.dim_out, num_channels, self.name)
             self.unembed = torch.nn.ModuleList(
                 [torch.nn.Linear(dim_embed, dim_out) for _ in range(num_channels)]
             )

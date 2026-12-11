@@ -28,6 +28,28 @@ def compile_block(block, recompile_limit=None):
     block.compile(dynamic=True)
 
 
+def get_block_unembed_dim(num_tokens: int, dim_out: int, num_channels: int, name: str) -> int:
+    """Output width per channel of the block-wise unembedding of ``StreamEmbedTransformer``.
+
+    With ``embed_unembed_mode: "block"`` each of the ``num_channels`` input channels of a stream
+    has its own linear layer of width ``(num_tokens * dim_out) // num_channels``, where
+    ``dim_out`` is ``ae_local_dim_embed``. The forward pass zero-pads the concatenated output
+    to ``dim_out``. ``num_channels`` counts the source channels plus geoinfo channels,
+    coordinates and time embedding. When it exceeds ``num_tokens * dim_out`` the width is 0, so
+    the embedding would be all zeros and the stream would carry no information. Raise instead.
+    """
+    dim = (num_tokens * dim_out) // num_channels
+    if dim == 0:
+        min_dim_out = -(-num_channels // num_tokens)
+        raise ValueError(
+            f"{name}: embed_unembed_mode 'block' gives each of the {num_channels} input channels "
+            f"(num_tokens * ae_local_dim_embed) // num_channels = ({num_tokens} * {dim_out}) // "
+            f"{num_channels} = 0 output columns, so the embedding would be all zeros. "
+            f"Set ae_local_dim_embed to at least {min_dim_out}, or embed_unembed_mode to 'full'."
+        )
+    return dim
+
+
 def get_num_parameters(block):
     nps = filter(lambda p: p.requires_grad, block.parameters())
     return sum([torch.prod(torch.tensor(p.size())) for p in nps])
