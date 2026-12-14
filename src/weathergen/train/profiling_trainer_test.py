@@ -15,7 +15,7 @@ import torch
 from omegaconf import OmegaConf
 
 # the trainer imports the model, which needs flash-attn (not in the cpu extra)
-pytest.importorskip("flash_attn")
+pytest.importorskip("flash_attn.cute")
 
 import weathergen.train.trainer as trainer_module  # noqa: E402
 from weathergen.train import profiling_trainer  # noqa: E402
