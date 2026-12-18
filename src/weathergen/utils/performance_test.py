@@ -1,0 +1,180 @@
+# (C) Copyright 2025 WeatherGenerator contributors.
+#
+# This software is licensed under the terms of the Apache Licence Version 2.0
+# which can be obtained at http://www.apache.org/licenses/LICENSE-2.0.
+#
+# In applying this licence, ECMWF does not waive the privileges and immunities
+# granted to it by virtue of its status as an intergovernmental organisation
+# nor does it submit to any jurisdiction.
+
+import logging
+import types
+from unittest.mock import patch
+
+import torch
+from omegaconf import OmegaConf
+
+from weathergen.utils import performance
+from weathergen.utils.performance import (
+    MemoryTracker,
+    ThroughputTracker,
+    nvtx_annotator,
+    nvtx_batches,
+    nvtx_next,
+    nvtx_patched,
+    nvtx_wrap,
+)
+from weathergen.utils.profiling import ProfilingConfig
+
+_DEVICE = torch.device("cpu")
+
+
+def test_throughput_tracker_from_config():
+    cfg = OmegaConf.create({"performance_logging": {"throughput": {}}})
+
+    assert not ProfilingConfig.from_config(cfg).enabled
+    assert not ThroughputTracker.is_enabled(cfg), "throughput is off by default"
+    assert ThroughputTracker.from_config(cfg, _DEVICE, batch_size_per_gpu=1) is None
+
+    cfg.performance_logging.throughput.enabled = True
+    tracker = ThroughputTracker.from_config(cfg, _DEVICE, batch_size_per_gpu=3)
+
+    assert tracker is not None
+    assert tracker.batch_size_per_gpu == 3
+
+
+def test_throughput_tracker_without_the_section():
+    assert not ThroughputTracker.is_enabled(OmegaConf.create({}))
+
+
+def test_nvtx_range_encloses_the_work_on_each_batch():
+    calls = []
+    with (
+        patch("torch.cuda.nvtx.range_push", side_effect=lambda n: calls.append(f"push {n}")),
+        patch("torch.cuda.nvtx.range_pop", side_effect=lambda: calls.append("pop")),
+    ):
+        for bidx, _batch in nvtx_batches(enumerate(["a", "b"])):
+            calls.append(f"step_{bidx}")
+
+    assert calls == ["push batch_0", "step_0", "pop", "push batch_1", "step_1", "pop"]
+
+
+def test_memory_tracker_from_config():
+    cfg = OmegaConf.create({"performance_logging": {"memory": {}}})
+    assert not MemoryTracker.is_enabled(cfg), "peak-memory logging is off by default"
+    assert MemoryTracker.from_config(cfg, _DEVICE) is None
+
+    cfg.performance_logging.memory.enabled = True
+    with patch("torch.cuda.is_available", return_value=False):
+        assert MemoryTracker.from_config(cfg, _DEVICE) is None, "needs CUDA"
+
+    with (
+        patch("torch.cuda.is_available", return_value=True),
+        patch("torch.cuda.reset_peak_memory_stats"),
+    ):
+        assert MemoryTracker.from_config(cfg, _DEVICE) is not None
+
+
+def test_memory_tracker_collect_is_local_and_logs_this_rank(caplog):
+    gib = 1024**3
+    reader = types.SimpleNamespace(fields=lambda: {"process_gib": 13.0, "non_pytorch_gib": 1.5})
+    with (
+        patch("torch.cuda.reset_peak_memory_stats"),
+        patch("torch.cuda.max_memory_allocated", return_value=10 * gib),
+        patch("torch.cuda.max_memory_reserved", return_value=11.5 * gib),
+        patch("torch.distributed.all_reduce", side_effect=AssertionError("no collective")),
+        patch.object(performance, "process_gpu_memory", return_value=reader),
+        patch.object(performance, "get_rank", return_value=2),
+        caplog.at_level(logging.INFO, logger=performance.logger.name),
+    ):
+        metrics = MemoryTracker(_DEVICE).collect("train")
+
+    assert metrics == {
+        "performance.memory.train.max_allocated_gib": 10.0,
+        "performance.memory.train.max_reserved_gib": 11.5,
+        "performance.memory.train.process_gib": 13.0,
+        "performance.memory.train.non_pytorch_gib": 1.5,
+    }
+    assert caplog.messages == [
+        "Peak memory rank 2 window train: max_allocated_gib=10.00 max_reserved_gib=11.50 "
+        "process_gib=13.00 non_pytorch_gib=1.50"
+    ]
+
+
+def test_nvtx_annotator_is_a_noop_unless_enabled():
+    calls = []
+    with (
+        patch("torch.cuda.nvtx.range_push", side_effect=lambda n: calls.append(n)),
+        patch("torch.cuda.nvtx.range_pop", side_effect=lambda: calls.append("pop")),
+    ):
+        with nvtx_annotator(False)("off"):
+            pass
+        with nvtx_annotator(True)("on"):
+            pass
+
+    assert calls == ["on", "pop"]
+
+
+def test_nvtx_next_wraps_each_fetch_but_not_the_loop_body():
+    calls = []
+    with (
+        patch("torch.cuda.nvtx.range_push", side_effect=lambda n: calls.append(f"push {n}")),
+        patch("torch.cuda.nvtx.range_pop", side_effect=lambda: calls.append("pop")),
+    ):
+        for item in nvtx_next([1, 2], "next"):
+            calls.append(f"body {item}")
+
+    # the final fetch, which ends the iteration, is closed too
+    fetch = ["push next", "pop"]
+    assert calls == [*fetch, "body 1", *fetch, "body 2", *fetch]
+
+
+def test_nvtx_wrap_patches_only_the_instance():
+    class Optimizer:
+        def zero_grad(self, set_to_none: bool = True) -> str:
+            return f"zeroed {set_to_none}"
+
+    calls = []
+    wrapped, untouched = Optimizer(), Optimizer()
+    with (
+        patch("torch.cuda.nvtx.range_push", side_effect=lambda n: calls.append(f"push {n}")),
+        patch("torch.cuda.nvtx.range_pop", side_effect=lambda: calls.append("pop")),
+    ):
+        nvtx_wrap(wrapped, "zero_grad", "zero_grad")
+        assert wrapped.zero_grad(set_to_none=False) == "zeroed False"
+        assert untouched.zero_grad() == "zeroed True"
+
+    assert calls == ["push zero_grad", "pop"]
+
+
+def test_nvtx_patched_restores_the_original():
+    original = torch.nn.utils.clip_grad_norm_
+    with (
+        patch("torch.cuda.nvtx.range_push"),
+        patch("torch.cuda.nvtx.range_pop"),
+        nvtx_patched(torch.nn.utils, "clip_grad_norm_", "clip_grad_norm"),
+    ):
+        assert torch.nn.utils.clip_grad_norm_ is not original
+
+    assert torch.nn.utils.clip_grad_norm_ is original
+
+
+def test_register_nvtx_hooks_registers_once(monkeypatch):
+    from weathergen.utils import performance
+
+    calls = []
+    for name in (
+        "register_module_forward_pre_hook",
+        "register_module_forward_hook",
+        "register_module_full_backward_pre_hook",
+        "register_module_full_backward_hook",
+    ):
+        monkeypatch.setattr(
+            torch.nn.modules.module, name, lambda *a, _n=name, **k: calls.append(_n)
+        )
+    monkeypatch.setattr(performance, "_nvtx_hooks_registered", False)
+
+    performance.register_nvtx_hooks(torch.nn.Linear(2, 2))
+    performance.register_nvtx_hooks(torch.nn.Linear(2, 2))
+
+    assert len(calls) == 4
